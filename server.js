@@ -1,0 +1,184 @@
+'use strict';
+/* Big Head Football 27 - servidor 1 vs 1 AUTORITATIVO.
+   La simulación (físicas, balón, goles, habilidades, power-ups, cronómetro) se ejecuta AQUÍ,
+   con el MISMO código del juego (public/index.html) dentro de un contexto aislado (vm).
+   Los clientes solo envían teclas y reciben instantáneas del estado. */
+const path = require('path'), fs = require('fs'), vm = require('vm'), http = require('http');
+const express = require('express'), { Server } = require('socket.io');
+
+const PORT = process.env.PORT || 3000;
+const GRACE = 20000;          // ms para reconectar durante una partida
+const LOBBY_TTL = 120000;     // ms máx. en preparación
+const STEP = 1000 / 60;       // física a 60 Hz; instantáneas a 30 Hz
+
+/* ---------- código del juego (se carga una vez, se ejecuta una vez por partida) ---------- */
+const HTML = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
+const SCRIPT = new vm.Script(HTML.match(/<script>([\s\S]*?)<\/script>/)[1], { filename: 'game.js' });
+const INJECT = new vm.Script(`
+var NETIN=[{},{}];
+inp=function(i){return NETIN[i]||{}};
+function SNAP(){return JSON.stringify({s:state,tm:time,sd:sudden,sc:score.slice(),sh:shake,wd:WD,lg:lowg,
+wl:WL,p:P,bl:balls,pu:pups,ban:ban})}
+function ended(){return state==='end'}
+`, { filename: 'inject.js' });
+
+function createGame(teams) {
+  const noop = () => {};
+  const P = new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => 0 : P), set: () => true, apply: () => P, construct: () => P });
+  const ctx = vm.createContext({
+    document: P, navigator: {}, localStorage: { getItem: () => null, setItem: noop }, sessionStorage: { getItem: () => null, setItem: noop },
+    performance: { now: () => Date.now() }, console: { log: noop, error: noop, warn: noop },
+    setTimeout: () => 0, setInterval: () => 0, clearInterval: noop, requestAnimationFrame: noop, addEventListener: noop
+  });
+  ctx.window = ctx;
+  SCRIPT.runInContext(ctx);
+  INJECT.runInContext(ctx);
+  vm.runInContext('start(2,null,' + JSON.stringify(teams) + ',[1,1])', ctx);   // modo 2 = dos humanos
+  return ctx;
+}
+
+/* ---------- estado del servidor ---------- */
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, { cors: { origin: '*' }, pingInterval: 10000, pingTimeout: 15000 });
+const cl = new Map();        // cid -> {sock, st:'idle'|'queue'|'room'|'lobby'|'match', room, lobby, mid, idx}
+const rooms = new Map();     // code -> {code, host, guest}
+const lobbies = new Map();   // id -> {id, pl:[cid,cid], team:[t,t], rdy:[0,0], room, ttl}
+const matches = new Map();   // mid -> {id, ctx, pl:[{cid,dc}], teams, tick, acc, over}
+let queue = [];
+
+app.get('/health', (q, r) => { r.set('Access-Control-Allow-Origin', '*'); r.set('Cache-Control', 'no-store'); r.json({ ok: true, t: Date.now(), matches: matches.size, online: io.engine.clientsCount }); });
+app.use(express.static(path.join(__dirname, 'public')));
+
+const rid = () => Math.random().toString(36).slice(2, 10);
+const ALPH = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function newCode() { let s; do { s = ''; for (let i = 0; i < 5; i++) s += ALPH[Math.random() * ALPH.length | 0]; } while (rooms.has(s)); return s; }
+function send(cid, ev, data) { const c = cl.get(cid); if (c && c.sock && c.sock.connected) c.sock.emit(ev, data); }
+function idle(cid) { const c = cl.get(cid); if (c) { c.st = 'idle'; c.room = c.lobby = c.mid = null; } }
+
+/* ---------- emparejamiento rápido ---------- */
+function pairUp() {
+  queue = queue.filter(id => { const c = cl.get(id); return c && c.sock && c.st === 'queue'; });
+  while (queue.length >= 2) { const a = queue.shift(), b = queue.shift(); if (a !== b) newLobby(a, b, null); }
+}
+
+/* ---------- salas privadas ---------- */
+function pushRoom(r) {
+  send(r.host, 'r:state', { code: r.code, you: 'host', n: r.guest ? 2 : 1 });
+  if (r.guest) send(r.guest, 'r:state', { code: r.code, you: 'guest', n: 2 });
+}
+function leaveRoom(cid) {
+  const c = cl.get(cid), r = c && rooms.get(c.room); if (!r) return idle(cid);
+  if (r.host === cid) { if (r.guest) { send(r.guest, 'r:closed', {}); idle(r.guest); } rooms.delete(r.code); }
+  else { r.guest = null; pushRoom(r); }
+  idle(cid);
+}
+
+/* ---------- preparación (elegir equipo y confirmar) ---------- */
+function newLobby(a, b, room) {
+  const L = { id: rid(), pl: [a, b], team: [null, null], rdy: [0, 0], room, ttl: Date.now() + LOBBY_TTL };
+  lobbies.set(L.id, L);
+  [a, b].forEach((cid, i) => { const c = cl.get(cid); c.st = 'lobby'; c.lobby = L.id; c.idx = i; send(cid, 'prep', { you: i, room: !!room }); });
+}
+function lobbyView(L) { L.pl.forEach(cid => send(cid, 'p:state', { team: L.team, rdy: L.rdy })); }
+function dropLobby(id, who, why) {
+  const L = lobbies.get(id); if (!L) return; lobbies.delete(id);
+  L.pl.forEach(cid => { if (cid !== who) send(cid, 'p:left', { why }); idle(cid); });
+  if (L.room) rooms.delete(L.room);
+}
+
+/* ---------- partidas ---------- */
+function startMatch(L) {
+  lobbies.delete(L.id); if (L.room) rooms.delete(L.room);
+  const teams = [L.team[0], L.team[1]], m = { id: rid(), ctx: createGame(teams), pl: L.pl.map(cid => ({ cid, dc: null })), teams, tick: 0, acc: 0, over: false };
+  matches.set(m.id, m);
+  m.pl.forEach((p, i) => { const c = cl.get(p.cid); c.st = 'match'; c.mid = m.id; c.idx = i; c.lobby = c.room = null; if (c.sock) c.sock.join(m.id); send(p.cid, 'm:start', { mid: m.id, you: i, teams }); });
+}
+function notifyPeer(m) { m.pl.forEach((p, i) => send(p.cid, 'm:peer', { left: m.pl[1 - i].dc ? Math.max(0, GRACE - (Date.now() - m.pl[1 - i].dc)) : 0 })); }
+function endMatch(m, winner, reason) {
+  if (m.over) return; m.over = true;
+  let sc = [0, 0]; try { sc = JSON.parse(m.ctx.SNAP()).sc; } catch (e) {}
+  if (winner == null) winner = sc[0] > sc[1] ? 0 : sc[1] > sc[0] ? 1 : -1;
+  m.pl.forEach((p, i) => { send(p.cid, 'm:end', { sc, winner, reason, you: i }); idle(p.cid); const c = cl.get(p.cid); if (c && c.sock) c.sock.leave(m.id); });
+  matches.delete(m.id);
+}
+let last = Date.now();
+setInterval(() => {                                   // bucle de física (60 Hz fijo, con recuperación limitada)
+  const n = Date.now(), el = n - last; last = n;
+  for (const m of matches.values()) {
+    if (m.over) continue;
+    m.acc += el; let k = 0;
+    while (m.acc >= STEP && k < 4) {
+      m.acc -= STEP; k++;
+      try { m.ctx.step(1 / 60); } catch (e) { console.error('step error', e); endMatch(m, null, 'error'); break; }
+      if (m.ctx.ended()) { endMatch(m, null, 'time'); break; }
+      if (++m.tick % 2 === 0) io.to(m.id).volatile.emit('s', m.ctx.SNAP());
+    }
+    if (k >= 4) m.acc = 0;
+  }
+}, 8);
+setInterval(() => {                                   // limpieza: desconexiones, preparación caducada, salas huérfanas
+  const n = Date.now();
+  for (const m of matches.values()) if (!m.over) m.pl.forEach((p, i) => { if (p.dc && n - p.dc > GRACE) endMatch(m, 1 - i, 'abandon'); });
+  for (const L of lobbies.values()) if (n > L.ttl) dropLobby(L.id, null, 'timeout');
+  for (const r of rooms.values()) { const h = cl.get(r.host); if (!h || !h.sock) leaveRoom(r.host); }
+}, 1000);
+
+/* ---------- sockets ---------- */
+io.on('connection', sock => {
+  let cid = null, cnt = 0, t0 = Date.now();
+  const me = () => (cid ? cl.get(cid) : null);
+  const mt = () => { const c = me(); const m = c && c.st === 'match' && matches.get(c.mid); return m && !m.over ? { m, idx: c.idx } : null; };
+  sock.onAny(() => { const n = Date.now(); if (n - t0 > 1000) { t0 = n; cnt = 0; } if (++cnt > 300) sock.disconnect(true); });   // anti-flood
+
+  sock.on('hello', d => {
+    if (cid || !d || typeof d.cid !== 'string' || d.cid.length < 8 || d.cid.length > 64) return sock.emit('err', 'bad_hello');
+    cid = d.cid; let c = cl.get(cid);
+    if (c && c.sock && c.sock !== sock && c.sock.connected) { c.sock.emit('dup'); c.sock.disconnect(true); }   // jugador duplicado: manda la última conexión
+    if (!c) { c = { st: 'idle' }; cl.set(cid, c); }
+    c.sock = sock; sock.emit('ready', { t: Date.now(), resuming: c.st === 'match' && matches.has(c.mid) });
+    if (c.st === 'match') {
+      const m = matches.get(c.mid);
+      if (m && !m.over) { m.pl[c.idx].dc = null; sock.join(m.id); sock.emit('m:resume', { mid: m.id, you: c.idx, teams: m.teams }); notifyPeer(m); } else idle(cid);
+    }
+  });
+  sock.on('pg', (t, cb) => { if (typeof cb === 'function') cb(t); });
+
+  sock.on('q:join', () => { const c = me(); if (!c) return; if (c.st !== 'idle') return sock.emit('err', 'busy'); c.st = 'queue'; queue.push(cid); sock.emit('q:ok'); pairUp(); });
+  sock.on('q:cancel', () => { const c = me(); if (c && c.st === 'queue') { queue = queue.filter(x => x !== cid); c.st = 'idle'; } });
+
+  sock.on('r:create', () => {
+    const c = me(); if (!c) return; if (c.st !== 'idle') return sock.emit('err', 'busy');
+    const r = { code: newCode(), host: cid, guest: null }; rooms.set(r.code, r); c.st = 'room'; c.room = r.code; pushRoom(r);
+  });
+  sock.on('r:join', d => {
+    const c = me(); if (!c) return; if (c.st !== 'idle') return sock.emit('err', 'busy');
+    const code = String((d && d.code) || '').toUpperCase().trim(), r = rooms.get(code);
+    if (!r) return sock.emit('r:err', 'notfound'); if (r.host === cid) return sock.emit('r:err', 'self'); if (r.guest) return sock.emit('r:err', 'full');
+    r.guest = cid; c.st = 'room'; c.room = code; pushRoom(r);
+  });
+  sock.on('r:start', () => {
+    const c = me(), r = c && rooms.get(c.room); if (!r || c.st !== "room" || r.host !== cid || !r.guest) return;
+    const g = cl.get(r.guest); if (!g || !g.sock) return; newLobby(r.host, r.guest, r.code);
+  });
+  sock.on('r:leave', () => { const c = me(); if (c && c.st === 'room') leaveRoom(cid); });
+
+  sock.on('p:team', t => { const c = me(), L = c && lobbies.get(c.lobby); if (!L || !Number.isInteger(t) || t < 0 || t > 19) return; L.team[c.idx] = t; L.rdy[c.idx] = 0; lobbyView(L); });
+  sock.on('p:ready', () => { const c = me(), L = c && lobbies.get(c.lobby); if (!L || L.team[c.idx] == null) return; L.rdy[c.idx] = 1; lobbyView(L); if (L.rdy[0] && L.rdy[1] && L.pl.every(x => { const q = cl.get(x); return q && q.sock; })) startMatch(L); });
+  sock.on('p:leave', () => { const c = me(); if (c && c.st === 'lobby') dropLobby(c.lobby, cid, 'left'); });
+
+  sock.on('in', d => { const o = mt(); if (!o || !d) return; o.m.ctx.NETIN[o.idx] = { l: !!d.l, r: !!d.r, j: !!d.j, k: !!d.k }; });
+  sock.on('ab', () => { const o = mt(); if (o) vm.runInContext('act(P[' + o.idx + '])', o.m.ctx); });
+  sock.on('m:leave', () => { const o = mt(); if (o) endMatch(o.m, 1 - o.idx, 'abandon'); });
+
+  sock.on('disconnect', () => {
+    const c = me(); if (!c || c.sock !== sock) return; c.sock = null;
+    if (c.st === 'queue') { queue = queue.filter(x => x !== cid); c.st = 'idle'; }
+    else if (c.st === 'room') leaveRoom(cid);
+    else if (c.st === 'lobby') dropLobby(c.lobby, cid, 'disc');
+    else if (c.st === 'match') { const m = matches.get(c.mid); if (m && !m.over) { m.ctx.NETIN[c.idx] = {}; m.pl[c.idx].dc = Date.now(); notifyPeer(m); } }
+    setTimeout(() => { const x = cl.get(cid); if (x && !x.sock && x.st === 'idle') cl.delete(cid); }, 60000);
+  });
+});
+
+server.listen(PORT, () => console.log('Big Head Football 27 online escuchando en el puerto ' + PORT));
