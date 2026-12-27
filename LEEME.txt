@@ -1,0 +1,28 @@
+BIG HEAD FOOTBALL 27 • LAN DIRECTA
+
+Actualización del repositorio
+Sustituye server.js en la raíz y public/index.html en public. Mantén el resto
+de archivos de configuración si ya usas el paquete BHF27-LAN. Para una
+instalación nueva incluye también package.json y package-lock.json.
+En Render usa npm ci y npm start. Abre la URL HTTPS del servicio actualizado.
+Si usas GitHub Pages asegúrate de publicar también el HTML actualizado allí.
+El HTML usa big-head-football-27.onrender.com desde Pages o desde un archivo.
+
+Cómo jugar
+1. Conecta los dos dispositivos a la misma Wi-Fi y abre el enlace del juego.
+2. En ambos pulsa 2 jugadores > LAN. Uno crea sala y comparte el código.
+3. El otro pulsa Unirse a sala y escribe el código. El anfitrión inicia.
+4. Elegid equipos y pulsad Listo. Mantened la pestaña en primer plano.
+
+Se necesita Internet para cargar el juego, preparar la sala e intercambiar
+los datos de conexión. Tras abrir los canales WebRTC se desconecta Socket.IO.
+El dispositivo que crea la sala simula la partida. No cierres su navegador.
+Si se pierde el enlace, crea otra sala. Usa un navegador con WebRTC y acepta
+el acceso a la red local si se solicita. Una red de invitados, el aislamiento
+de clientes o una VPN pueden impedir la conexión. El modo Multijugador sigue
+disponible por Internet. No hay cambio automático a un servidor intermedio.
+
+Alternativa sin Internet tras la instalación inicial
+Solo si quieres alojar el juego en tu PC, puedes usar Iniciar-LAN.cmd con
+Node.js LTS o npm ci y npm run lan. Abrid la dirección local indicada en
+la consola en ambos dispositivos. Este modo usa el servidor local original.

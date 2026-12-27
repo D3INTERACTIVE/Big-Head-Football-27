@@ -6,6 +6,7 @@
 const path = require('path'), fs = require('fs'), vm = require('vm'), http = require('http');
 const express = require('express'), { Server } = require('socket.io');
 
+const lan = process.argv.includes('--lan');
 const PORT = process.env.PORT || 3000;
 const GRACE = 20000;          // ms para reconectar durante una partida
 const LOBBY_TTL = 120000;     // ms máx. en preparación
@@ -18,7 +19,10 @@ const INJECT = new vm.Script(`
 var NETIN=[{},{}];
 inp=function(i){return NETIN[i]||{}};
 function SNAP(){return JSON.stringify({s:state,tm:time,sd:sudden,sc:score.slice(),sh:shake,wd:WD,lg:lowg,
-wl:WL,p:P,bl:balls,pu:pups,ban:ban})}
+wl:WL.map(function(w){return w?{hp:w.hp}:0}),
+p:P.map(function(p){return{x:p.x,y:p.y,vx:p.vx,vy:p.vy,th:p.th,kt:p.kt,d:p.d,hr:p.hr,L:p.L,fo:p.fo,fx:p.fx,fz:p.frz>0?1:0,st:p.stun>0?1:0,ac:p.ac,ao:p.abOn?1:0,ds:p.dash>0?1:0}}),
+bl:balls.map(function(b){return{x:b.x,y:b.y,vx:b.vx,vy:b.vy,a:b.a,r:b.r,sk:b.sk||0,hen:b.hen?1:0,sc:b.sc||1,fi:b.fire>0?1:0,re:b.reb>0?1:0,mg:b.mg!=null?1:0,gt:b.gt,sx:b.sx||0}}),
+pu:pups.map(function(u){return{x:u.x,y:u.y,k:u.k,t:u.t,l:u.life}})})}
 function ended(){return state==='end'}
 `, { filename: 'inject.js' });
 
@@ -48,6 +52,15 @@ const matches = new Map();   // mid -> {id, ctx, pl:[{cid,dc}], teams, tick, acc
 let queue = [];
 
 app.get('/health', (q, r) => { r.set('Access-Control-Allow-Origin', '*'); r.set('Cache-Control', 'no-store'); r.json({ ok: true, t: Date.now(), matches: matches.size, online: io.engine.clientsCount }); });
+if (lan) {
+  let interfaces = {}; try { interfaces = require('os').networkInterfaces() } catch { console.warn('Consulta la IPv4 con ipconfig') }
+  const urls = Object.values(interfaces).flat()
+    .filter(x => x.family === 'IPv4' && !x.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(x.address))
+    .map(x => 'http://' + x.address + ':' + PORT);
+  console.log('LAN • Abre esta dirección en ambos dispositivos:', urls.join('  ') || 'http://localhost:' + PORT);
+  app.get(['/', '/index.html'], (req,res) => res.set('Cache-Control','no-store').send(
+    HTML.replace('const LAN_HOST=null', 'const LAN_HOST=' + JSON.stringify(urls))));
+}
 app.use(express.static(path.join(__dirname, 'public')));
 
 const rid = () => Math.random().toString(36).slice(2, 10);
@@ -89,6 +102,12 @@ function dropLobby(id, who, why) {
 
 /* ---------- partidas ---------- */
 function startMatch(L) {
+  if (rooms.get(L.room)?.direct) {
+    if (L.direct) return;
+    L.direct = true; L.open = [false,false]; L.sent=[false,false]; L.ttl=Date.now()+25000;
+    L.pl.forEach((cid,you)=>send(cid,'lan:setup',{you,teams:L.team}));
+    return;
+  }
   lobbies.delete(L.id); if (L.room) rooms.delete(L.room);
   const teams = [L.team[0], L.team[1]], m = { id: rid(), ctx: createGame(teams), pl: L.pl.map(cid => ({ cid, dc: null })), teams, tick: 0, acc: 0, over: false };
   matches.set(m.id, m);
@@ -112,7 +131,7 @@ setInterval(() => {                                   // bucle de física (60 Hz
       m.acc -= STEP; k++;
       try { m.ctx.step(1 / 60); } catch (e) { console.error('step error', e); endMatch(m, null, 'error'); break; }
       if (m.ctx.ended()) { endMatch(m, null, 'time'); break; }
-      if (++m.tick % 2 === 0) io.to(m.id).volatile.emit('s', m.ctx.SNAP());
+      if (++m.tick % (lan ? 1 : 2) === 0) io.to(m.id).volatile.emit('s', m.ctx.SNAP());
     }
     if (k >= 4) m.acc = 0;
   }
@@ -147,14 +166,14 @@ io.on('connection', sock => {
   sock.on('q:join', () => { const c = me(); if (!c) return; if (c.st !== 'idle') return sock.emit('err', 'busy'); c.st = 'queue'; queue.push(cid); sock.emit('q:ok'); pairUp(); });
   sock.on('q:cancel', () => { const c = me(); if (c && c.st === 'queue') { queue = queue.filter(x => x !== cid); c.st = 'idle'; } });
 
-  sock.on('r:create', () => {
+  sock.on('r:create', (opts) => {
     const c = me(); if (!c) return; if (c.st !== 'idle') return sock.emit('err', 'busy');
-    const r = { code: newCode(), host: cid, guest: null }; rooms.set(r.code, r); c.st = 'room'; c.room = r.code; pushRoom(r);
+    const r = { code: newCode(), direct:opts?.direct===true, host: cid, guest: null }; rooms.set(r.code, r); c.st = 'room'; c.room = r.code; pushRoom(r);
   });
   sock.on('r:join', d => {
     const c = me(); if (!c) return; if (c.st !== 'idle') return sock.emit('err', 'busy');
     const code = String((d && d.code) || '').toUpperCase().trim(), r = rooms.get(code);
-    if (!r) return sock.emit('r:err', 'notfound'); if (r.host === cid) return sock.emit('r:err', 'self'); if (r.guest) return sock.emit('r:err', 'full');
+    if (!r || r.direct!==(d?.direct===true)) return sock.emit('r:err', 'notfound'); if (r.host === cid) return sock.emit('r:err', 'self'); if (r.guest) return sock.emit('r:err', 'full');
     r.guest = cid; c.st = 'room'; c.room = code; pushRoom(r);
   });
   sock.on('r:start', () => {
@@ -163,7 +182,22 @@ io.on('connection', sock => {
   });
   sock.on('r:leave', () => { const c = me(); if (c && c.st === 'room') leaveRoom(cid); });
 
-  sock.on('p:team', t => { const c = me(), L = c && lobbies.get(c.lobby); if (!L || !Number.isInteger(t) || t < 0 || t > 19) return; L.team[c.idx] = t; L.rdy[c.idx] = 0; lobbyView(L); });
+  sock.on('lan:sdp', d => {
+    const c=me(), L=c && lobbies.get(c.lobby), i=c?.idx;
+    if (!L?.direct || L.sent[i] || d?.type!==(i?'answer':'offer') ||
+        typeof d.sdp!=='string' || d.sdp.length>32768) return;
+    L.sent[i]=true;
+    send(L.pl[1-i],'lan:sdp',{type:d.type,sdp:d.sdp});
+  });
+  sock.on('lan:open', () => {
+    const c=me(), L=c && lobbies.get(c.lobby);
+    if(!L?.direct || !L.sent[c.idx]) return;
+    L.open[c.idx]=true;
+    if(!L.open.every(Boolean)) return;
+    lobbies.delete(L.id); rooms.delete(L.room);
+    L.pl.forEach(id=>{idle(id);send(id,'lan:go',{})});
+  });
+  sock.on('p:team', t => { const c = me(), L = c && lobbies.get(c.lobby); if (!L || L.direct || !Number.isInteger(t) || t < 0 || t > 19) return; L.team[c.idx] = t; L.rdy[c.idx] = 0; lobbyView(L); });
   sock.on('p:ready', () => { const c = me(), L = c && lobbies.get(c.lobby); if (!L || L.team[c.idx] == null) return; L.rdy[c.idx] = 1; lobbyView(L); if (L.rdy[0] && L.rdy[1] && L.pl.every(x => { const q = cl.get(x); return q && q.sock; })) startMatch(L); });
   sock.on('p:leave', () => { const c = me(); if (c && c.st === 'lobby') dropLobby(c.lobby, cid, 'left'); });
 
