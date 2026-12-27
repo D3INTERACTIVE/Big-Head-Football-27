@@ -197,7 +197,7 @@ io.on('connection', sock => {
     lobbies.delete(L.id); rooms.delete(L.room);
     L.pl.forEach(id=>{idle(id);send(id,'lan:go',{})});
   });
-  sock.on('p:team', t => { const c = me(), L = c && lobbies.get(c.lobby); if (!L || L.direct || !Number.isInteger(t) || t < 0 || t > 19) return; L.team[c.idx] = t; L.rdy[c.idx] = 0; lobbyView(L); });
+  sock.on('p:team', t => { const c = me(), L = c && lobbies.get(c.lobby); if (!L || L.direct || !Number.isInteger(t) || t < 0 || t >= 40) return; L.team[c.idx] = t; L.rdy[c.idx] = 0; lobbyView(L); });
   sock.on('p:ready', () => { const c = me(), L = c && lobbies.get(c.lobby); if (!L || L.team[c.idx] == null) return; L.rdy[c.idx] = 1; lobbyView(L); if (L.rdy[0] && L.rdy[1] && L.pl.every(x => { const q = cl.get(x); return q && q.sock; })) startMatch(L); });
   sock.on('p:leave', () => { const c = me(); if (c && c.st === 'lobby') dropLobby(c.lobby, cid, 'left'); });
 
