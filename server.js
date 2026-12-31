@@ -99,8 +99,10 @@ function persist(list){
 const online=id=>!!cl.get(uid(id))?.sock?.connected;
 function card(u){return u?{id:u.id,name:u.name,creator:u.id===owner,rank:u.rank,online:online(u.id)}:null}
 function userOf(cid){return users.get(cl.get(cid)?.user)}
-function profile(cid){const u=userOf(cid);if(u)send(cid,'profile',{...card(u),friends:u.friends.map(id=>card(users.get(id)))})}
-function profiles(ids){return ids.map(cid=>card(userOf(cid)))}
+function profile(cid){const u=userOf(cid);if(u)send(cid,'profile',{...card(u),requests:(u.requests||[]).map(id=>card(users.get(id))).filter(Boolean),sent:u.sent||[],friends:u.friends.map(id=>card(users.get(id)))})}
+const bot=id=>typeof id==='string'&&id.startsWith('bot:');
+const count=r=>r.players.filter(Boolean).length;
+function profiles(ids){return ids.map((cid,i)=>!cid?null:bot(cid)?{bot:true,name:'IA '+(i+1)}:card(userOf(cid))||{guest:true,name:'Invitado '+(i+1)})}
 function session(t){
  if(typeof t!=='string'||t.length!==64)return;
  const key=digest(t);return [...users.values()].find(u=>u.token===key&&u.until>Date.now())
@@ -143,10 +145,17 @@ function social(sock,who,bind){
   if(!me()||typeof q!=='string'||limited('dir'+sock.id,20,1000))return;
   sock.emit('directory',[...users.values()].filter(u=>u!==me()&&u.id.includes(q.trim().toLowerCase())).sort((a,b)=>a.id.localeCompare(b.id)).map(card));profile(who())
  });
- sock.on('friend',id=>{
+ sock.on('friend',(id,action='request')=>{
   const u=me(),f=users.get(id);if(!u||!f||u===f||!healthy||limited('friend'+u.id,20,10000))return;
-  if(u.friends.includes(id)){u.friends=u.friends.filter(x=>x!==id);f.friends=f.friends.filter(x=>x!==u.id)}
-  else{u.friends.push(id);f.friends.push(u.id)}
+  u.requests??=[];f.requests??=[];u.sent??=[];f.sent??=[];
+  if(action==='remove'&&u.friends.includes(id)){
+   u.friends=u.friends.filter(x=>x!==id);f.friends=f.friends.filter(x=>x!==u.id)
+  }else if(!u.friends.includes(id)&&action==='request'&&!u.requests.includes(id)&&!u.sent.includes(id)){
+   f.requests.push(u.id);u.sent.push(id);send(uid(id),'friendNotice',u.name)
+  }else if(['yes','no'].includes(action)&&u.requests.includes(id)){
+   u.requests=u.requests.filter(x=>x!==id);f.sent=f.sent.filter(x=>x!==u.id);
+   if(action==='yes'){u.friends.push(id);f.friends.push(u.id);send(uid(id),'friendAccepted',u.name)}
+  }else return;
   persist([u,f]);profile(who());profile(uid(id))
  });
  sock.on('invite',id=>{
@@ -194,7 +203,7 @@ function pairUp(){
  queue=queue.filter(id=>cl.get(id)?.sock&&cl.get(id).st==='queue');
  for(const r of rooms.values()){
   if(!r.public||cl.get(r.host)?.st!=='room')continue;
-  while(r.players.length<r.cap){
+  while(count(r)<r.cap){
    const i=queue.findIndex(id=>cl.get(id).cap===r.cap);if(i<0)break;
    joinRoom(r,queue.splice(i,1)[0])
   }
@@ -207,25 +216,26 @@ function pairUp(){
   pool.forEach(id=>send(id,'q:count',{n:pool.length,cap}))
  }
 }
-function pushRoom(r){
- r.players.forEach((cid,i)=>send(cid,'r:state',{people:profiles(r.players),code:r.code,public:r.public,you:i?'guest':'host',n:r.players.length,cap:r.cap,index:i}))
+function pushRoom(r){r.rev=(r.rev||0)+1;
+ r.players.forEach((cid,i)=>send(cid,'r:state',{field:r.rules.field,people:profiles(r.players),code:r.code,public:r.public,you:cid===r.host?'host':'guest',rev:r.rev,n:count(r),cap:r.cap,index:i}))
 }
 function joinRoom(r,cid){
- let c=cl.get(cid);r.players.push(cid);c.st='room';c.room=r.code;
- if(r.public&&r.players.length===r.cap)newLobby(r.players,r.code);else pushRoom(r)
+ let c=cl.get(cid);r.players[r.players.indexOf(null)]=cid;c.st='room';c.room=r.code;
+ if(r.public&&r.cap===2&&count(r)===r.cap)newLobby(r.players,r.code);else pushRoom(r)
 }
 function leaveRoom(cid){
  const c=cl.get(cid),r=c&&rooms.get(c.room);if(!r)return idle(cid);
  if(r.host===cid){
   rooms.delete(r.code);for(const x of r.players){if(x!==cid)send(x,'r:closed',{});idle(x)}
- }else{r.players=r.players.filter(x=>x!==cid);idle(cid);pushRoom(r)}
+ }else{r.players[r.players.indexOf(cid)]=null;idle(cid);pushRoom(r)}
 }
 function newLobby(players,room,ranked=false){
  const n=players.length;
- if(![2,4].includes(n)||new Set(players).size!==n||!players.every(id=>cl.get(id)?.sock?.connected))return;
- const L={ranked,id:rid(),pl:players.slice(),slots:Array(n).fill(0),team:Array(n).fill(null),rdy:Array(n).fill(0),room,ttl:Date.now()+LOBBY_TTL,rules:ranked?{abilities:true,powers:false,rest:true}:rooms.get(room)?.rules||{abilities:true,powers:true,rest:true}};
+ if(![2,4].includes(n)||new Set(players).size!==n||!players.every(id=>bot(id)||cl.get(id)?.sock?.connected))return;
+ const L={ranked,id:rid(),pl:players.slice(),slots:Array(n).fill(0),team:Array(n).fill(null),rdy:Array(n).fill(0),room,ttl:Date.now()+LOBBY_TTL,rules:ranked?{field:0,abilities:true,powers:false,rest:true}:rooms.get(room)?.rules||{abilities:true,powers:true,rest:true}};
  lobbies.set(L.id,L);
- L.pl.forEach((cid,i)=>{const c=cl.get(cid);c.st='lobby';c.lobby=L.id;c.idx=i;send(cid,'prep',{people:profiles(players),ranked,you:i,room:!!room,rules:L.rules,cap:n})})
+ L.pl.forEach((id,i)=>{if(bot(id)){L.team[i]=Math.floor(Math.random()*40);L.rdy[i]=1}});
+ L.pl.forEach((cid,i)=>{if(bot(cid))return;const c=cl.get(cid);c.st='lobby';c.lobby=L.id;c.idx=i;send(cid,'prep',{people:profiles(players),ranked,you:i,room:!!room,rules:L.rules,cap:n})});lobbyView(L)
 }
 function lobbyView(L) { L.pl.forEach(cid => send(cid, 'p:state', { team: L.team, slots:L.slots, rdy: L.rdy })); }
 function dropLobby(id, who, why) {
@@ -236,7 +246,7 @@ function dropLobby(id, who, why) {
 
 /* ---------- partidas ---------- */
 function startMatch(L) {
-  if(!lobbies.has(L.id)||L.pl.length!==(rooms.get(L.room)?.cap||L.pl.length)||!L.rdy.every(Boolean)||!L.pl.every(x=>cl.get(x)?.sock?.connected&&cl.get(x).lobby===L.id))return;
+  if(!lobbies.has(L.id)||L.pl.length!==(rooms.get(L.room)?.cap||L.pl.length)||!L.rdy.every(Boolean)||!L.pl.every(x=>bot(x)||cl.get(x)?.sock?.connected&&cl.get(x).lobby===L.id))return;
   if (rooms.get(L.room)?.direct) {
     if (L.direct) return;
     L.direct = true; L.open = [false,false]; L.sent=[false,false]; L.ttl=Date.now()+25000;
@@ -244,9 +254,9 @@ function startMatch(L) {
     return;
   }
   lobbies.delete(L.id); if (L.room) rooms.delete(L.room);
-  const teams = L.team.slice(), m = { ranked:L.ranked,people:profiles(L.pl),id: rid(), ctx: createGame(teams,{rules:L.rules,slots:L.slots,duo:teams.length===4,four:teams.length===4}),rules:L.rules,slots:L.slots, pl: L.pl.map(cid => ({ cid, dc: null })), teams, tick: 0, acc: 0, over: false };
+  const teams = L.team.slice(), m = { ranked:L.ranked,people:profiles(L.pl),id: rid(), ctx: createGame(teams,{bots:L.pl.map(bot),rules:L.rules,slots:L.slots,duo:teams.length===4,four:teams.length===4}),rules:L.rules,slots:L.slots, pl: L.pl.map(cid => ({ cid, dc: null })), teams, tick: 0, acc: 0, over: false };
   matches.set(m.id, m);
-  m.pl.forEach((p, i) => { const c = cl.get(p.cid); c.st = 'match'; c.mid = m.id; c.idx = i; c.lobby = c.room = null; if (c.sock) c.sock.join(m.id); send(p.cid, 'm:start', { ranked:m.ranked,people:m.people,mid: m.id, you: i, teams, rules:m.rules,slots:m.slots }); });
+  m.pl.forEach((p, i) => { if(bot(p.cid))return;const c = cl.get(p.cid); c.st = 'match'; c.mid = m.id; c.idx = i; c.lobby = c.room = null; if (c.sock) c.sock.join(m.id); send(p.cid, 'm:start', { ranked:m.ranked,people:m.people,mid: m.id, you: i, teams, rules:m.rules,slots:m.slots }); });
 }
 function notifyPeer(m){m.pl.forEach((p,i)=>send(p.cid,'m:peer',{left:Math.max(0,...m.pl.map((q,j)=>i!==j&&q.dc?GRACE-(Date.now()-q.dc):0))}))}
 function endMatch(m, winner, reason) {
@@ -313,17 +323,33 @@ io.on('connection', sock => {
 
   sock.on('r:create', (opts) => {
     const c = me(); if (!c) return; if (c.st !== 'idle') return sock.emit('err', 'busy');
-    const rules={abilities:opts?.rules?.abilities!==false,powers:opts?.rules?.powers!==false,rest:opts?.rules?.rest!==false};
-    const r = { code: newCode(), rules,public:opts?.public===true&&!opts?.direct, direct:opts?.direct===true, host:cid,players:[cid],cap:opts?.duo===true&&!opts?.direct?4:2 }; rooms.set(r.code, r); c.st = 'room'; c.room = r.code; pushRoom(r); if(r.public)pairUp();
+    const rules={field:[1,2].includes(opts?.rules?.field)?opts.rules.field:0,abilities:opts?.rules?.abilities!==false,powers:opts?.rules?.powers!==false,rest:opts?.rules?.rest!==false};
+    const r = { code: newCode(), rules,public:opts?.public===true&&!opts?.direct, direct:opts?.direct===true, host:cid,players:[cid],cap:opts?.duo===true&&!opts?.direct?4:2 }; while(r.players.length<r.cap)r.players.push(null);rooms.set(r.code, r); c.st = 'room'; c.room = r.code; pushRoom(r); if(r.public)pairUp();
   });
   sock.on('r:join', d => {
     const c = me(); if (!c) return; if (c.st !== 'idle') return sock.emit('err', 'busy');
     const code = String((d && d.code) || '').toUpperCase().trim(), r = rooms.get(code);
-    if (!r || r.direct!==(d?.direct===true)) return sock.emit('r:err', 'notfound'); if (r.host === cid) return sock.emit('r:err', 'self'); if(r.players.length>=r.cap||cl.get(r.host)?.st!=='room')return sock.emit('r:err','full');
+    if (!r || r.direct!==(d?.direct===true)) return sock.emit('r:err', 'notfound'); if (r.host === cid) return sock.emit('r:err', 'self'); if(count(r)>=r.cap||cl.get(r.host)?.st!=='room')return sock.emit('r:err','full');
     joinRoom(r,cid);
   });
+  sock.on('r:edit',d=>{
+    const c=me(),r=rooms.get(c?.room);
+    if(!r||c.st!=='room'||r.host!==cid||r.cap!==4||r.rev!==d?.rev)return;
+    const {action,i,j}=d,a=r.players,valid=k=>Number.isInteger(k)&&k>=0&&k<4;
+    if(!valid(i))return;
+    if(action==='add'&&!a[i])a[i]='bot:'+crypto.randomUUID();
+    else if(action==='move'&&a[i]&&valid(j))[a[i],a[j]]=[a[j],a[i]];
+    else if(action==='kick'&&a[i]&&a[i]!==cid){
+      send(a[i],'r:kicked');idle(a[i]);a[i]=null
+    }else return;
+    pushRoom(r)
+  });
+  sock.on('r:field',id=>{
+   const c=me(),r=rooms.get(c?.room);
+   if(c?.st==='room'&&r&&r.host===cid&&[0,1,2].includes(id)){r.rules.field=id;pushRoom(r)}
+  });
   sock.on('r:start', () => {
-    const c = me(), r = c && rooms.get(c.room); if (!r || c.st !== "room" || r.host !== cid || r.players.length!==r.cap)return;
+    const c = me(), r = c && rooms.get(c.room); if (!r || c.st !== "room" || r.host !== cid || count(r)!==r.cap)return;
     newLobby(r.players,r.code)
   });
   sock.on('r:leave', () => { const c = me(); if (c && c.st === 'room') leaveRoom(cid); });
@@ -344,7 +370,7 @@ io.on('connection', sock => {
     L.pl.forEach(id=>{idle(id);send(id,'lan:go',{})});
   });
   sock.on('p:team', (t,slot) => { const c = me(), L = c && lobbies.get(c.lobby); if (!L || L.direct || !Number.isInteger(t) || t < 0 || t >= 40) return; L.team[c.idx] = t; L.slots[c.idx]=t<20&&slot===1?1:0; L.rdy[c.idx] = 0; lobbyView(L); });
-  sock.on('p:ready', () => { const c = me(), L = c && lobbies.get(c.lobby); if (!L || L.team[c.idx] == null) return; L.rdy[c.idx] = 1; lobbyView(L); if (L.rdy.every(Boolean) && L.pl.every(x => { const q = cl.get(x); return q && q.sock; })) startMatch(L); });
+  sock.on('p:ready', () => { const c = me(), L = c && lobbies.get(c.lobby); if (!L || L.team[c.idx] == null) return; L.rdy[c.idx] = 1; lobbyView(L); if (L.rdy.every(Boolean) && L.pl.every(x => { const q = cl.get(x); return bot(x)||q && q.sock; })) startMatch(L); });
   sock.on('p:leave', () => { const c = me(); if (c && c.st === 'lobby') dropLobby(c.lobby, cid, 'left'); });
 
   sock.on('in', d => { const o = mt(); if (!o || !d) return; o.m.ctx.NETIN[o.idx] = { l: !!d.l, r: !!d.r, j: !!d.j, k: !!d.k }; });
