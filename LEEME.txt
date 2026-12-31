@@ -1,4 +1,108 @@
-BIG HEAD FOOTBALL 27 • LAN DIRECTA
+BIG HEAD FOOTBALL 27 · 2.0
+CUENTAS, AMIGOS Y RANKEDS
+
+ACTUALIZACIÓN DESDE 1.2
+1. Descomprime el ZIP. Sube server.js, package.json y package-lock.json a la
+   raíz del repositorio y el nuevo index.html dentro de public/. Incluye
+   .gitignore. Conserva la dirección de tu servicio para las partidas locales.
+2. En Render crea o utiliza una base PostgreSQL en la misma región del servicio.
+   En Connect copia la Internal Database URL. Revisa la vigencia y coste del plan.
+3. En el servicio web, abre Environment y configura estas dos variables privadas.
+   DATABASE_URL = la dirección interna completa de la base PostgreSQL.
+   CREATOR_KEY = un secreto aleatorio privado de 32 caracteres o más.
+   No uses el texto de este ejemplo, tu nickname ni la contraseña de tu cuenta.
+   No subas las claves al repositorio ni las pongas en el HTML.
+4. Guarda los cambios y despliega la última versión con npm ci y npm start.
+   Usa una sola instancia del servidor. Abre /health en tu dominio. Busca
+   "accounts":true. En Render sin DATABASE_URL se puede jugar como invitado.
+5. En tu dirección HTTPS de Render abre Multijugador > Mi cuenta > Crear cuenta.
+   Escribe D3000SP. Aparecerá el campo de clave del creador. Introduce el secreto
+   de CREATOR_KEY y una contraseña distinta. La clave solo se pide al registrar
+   la cuenta reservada. Después puedes eliminar CREATOR_KEY y volver a desplegar.
+   La insignia depende de la cuenta autenticada por el servidor.
+6. Comprueba desde otro navegador con una segunda cuenta que funcionan las
+   invitaciones. Usa el mismo servidor para todos los participantes.
+
+PRUEBA LOCAL
+Ejecuta npm ci y npm start desde la carpeta del proyecto. Abre localhost en
+el puerto 3000. Sin DATABASE_URL, fuera de Render se crea .bhf-private.json
+en la raíz privada. No lo compartas ni lo pongas en public/. Las cuentas del
+servidor local y las de PostgreSQL son independientes. Haz copias de seguridad.
+No se incluye recuperación de contraseñas ni sincronización entre instancias.
+
+JUGAR
+• El nickname admite de 3 a 16 letras latinas sin acentos, números y guion bajo.
+  La contraseña admite de 8 a 128 caracteres. La sesión dura hasta 30 días.
+• Los nombres son visibles en el directorio. Añadir crea una amistad mutua
+  inmediata. Quitar la elimina para ambos. No se piden datos de correo.
+• Mientras mantengas el juego conectado, aunque juegues contra la IA,
+  podrás recibir invitaciones de salas. Cerrar conserva la partida en curso.
+  Unirme la abandona cuando el servidor confirma la entrada a la sala.
+• En Rankeds elige 1 vs 1 o 2 vs 2. La búsqueda es individual y los progresos
+  son independientes. Primero se busca el mismo rango y después de 8 segundos
+  se admiten rangos contiguos. Nunca hay más de un rango de diferencia.
+• Cada victoria suma un segmento y cada derrota resta uno. Con cinco asciendes.
+  Si pierdes con cero segmentos, bajas al rango anterior con cuatro. El mínimo
+  es Bronce con cero y el máximo Grand Champion con cinco. Abandonar cuenta
+  como derrota del equipo. Hay 20 segundos de margen tras perder la conexión.
+• Las clasificatorias tienen descanso y habilidades. Los power-ups se desactivan.
+
+En carrera, Simular avanza en el panel principal entre 1 y 5 segundos por día.
+Detener cancela el avance. Se para automáticamente al llegar a un partido propio o recibir correo.
+Cada liga tiene 38 jornadas de lunes a domingo. La primera comienza el 15 de agosto.
+En partidas anteriores se conservan los resultados y fechas ya disputados.
+
+Novedades de carrera
+• Cada liga tiene 38 jornadas consecutivas. Cada club juega una vez por jornada.
+  La Copa Regional clasifica a Etropa y Etropa a Champiñon al año siguiente.
+  Prevalece la plaza superior si coinciden dos clasificaciones.
+• Pulsa Titular para elegir al jugador antes de cada encuentro.
+• Simular avanza día a día. Detener y Volver paran el avance. Pulsa en un
+  encuentro de hoy para verlo y registrar el resultado en la competición.
+• En pausa, Simular hasta el final conserva los goles ya marcados y calcula
+  el resto según el tiempo y el nivel de los equipos.
+• El 30 de mayo revisa el correo antes de renovar. Un título o quedar entre
+  los 17 primeros con un equipo fácil, los 10 primeros con uno normal o los
+  5 primeros con uno difícil puede atraer ofertas. La firma de un contrato
+  inicia la nueva temporada con el equipo elegido y conserva tus trofeos.
+• Carrera y torneo usan una dificultad fija para cada club.
+
+El ZIP conserva la estructura del proyecto. Extráelo antes de subirlo.
+
+• Se ha corregido el bloqueo al buscar rivales. En entrenamiento puedes cambiar
+  de futbolista desde Pausa si tu club tiene dos jugadores.
+• En 2 jugadores > Local > 2 vs 2, J2 elige jugar con J1 o contra él.
+  J1 usa A, D, W y espacio. J2 usa las flechas y P para chutar.
+  La IA controla las otras dos posiciones.
+• En Multijugador elige 2 vs 2 antes de buscar partida o crear una sala.
+  Deben entrar cuatro personas y confirmar las cuatro. J1 y J3 forman
+  el equipo azul, J2 y J4 el rojo. Cada persona elige su futbolista.
+  El modo LAN directa sigue siendo 1 vs 1.
+• Toca una ficha para elegir titular. Hay dos futbolistas por club español.
+• En Jugador vs IA e IA vs IA elige 1 vs 1 o 2 vs 2. El campo se amplía un 12 %.
+  La flecha amarilla marca a tu jugador. La IA controla al compañero.
+  Los clubes ingleses pueden invitar a un segundo futbolista de su liga en 2 vs 2.
+• Los partidos duran dos minutos de juego. El entrenamiento sigue sin límite.
+  En Ajustes puedes desactivar el descanso, las habilidades y los power-ups.
+• En el descanso, Cambiar permite elegir al jugador de la segunda parte.
+  En 2 vs 2 local intercambias las posiciones de los dos jugadores. En 1 vs 1
+  los clubes ingleses aún no disponen de suplente.
+• En Multijugador el anfitrión elige Pública o Privada y configura Normas
+  antes de crear la sala. Búsqueda rápida prioriza las salas públicas.
+  Para una privada comparte el código e inicia cuando se llene la sala.
+  El descanso online termina al confirmar todos los jugadores o a los 45 segundos.
+  Si no confirmas, se mantiene el titular. El marcador se conserva.
+
+MODO CARRERA
+
+Las cinco carreras se guardan en el navegador de cada dispositivo.
+La temporada empieza el 15 de agosto y termina el 30 de mayo.
+La primera clasificación europea usa la media de estadísticas. Las siguientes usan la tabla final.
+Cada torneo se decide por eliminatorias a un partido.
+
+
+Elige Inglaterra > Primera Premier para acceder a los 20 clubes nuevos.
+Testarazo mejora el salto un 35 % y el primer cabezazo un 50 % durante un máximo de 5 segundos.
 
 Actualización del repositorio
 Sustituye server.js en la raíz y public/index.html en public. Mantén el resto
@@ -15,7 +119,7 @@ Cómo jugar
 4. Elegid equipos y pulsad Listo. Mantened la pestaña en primer plano.
 
 Se necesita Internet para cargar el juego, preparar la sala e intercambiar
-los datos de conexión. Tras abrir los canales WebRTC se desconecta Socket.IO.
+los datos de conexión. La conexión directa usa WebRTC.
 El dispositivo que crea la sala simula la partida. No cierres su navegador.
 Si se pierde el enlace, crea otra sala. Usa un navegador con WebRTC y acepta
 el acceso a la red local si se solicita. Una red de invitados, el aislamiento
